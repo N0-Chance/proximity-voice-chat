@@ -1,12 +1,12 @@
 import { register_voice_ui_settings, UI_SCRIPT_VERSION } from "./voice-ui.js";
-import { register_diagnostics, DIAG_SCRIPT_VERSION } from "./diagnostics.js";
+import { register_diagnostics, open_report, DIAG_SCRIPT_VERSION } from "./diagnostics.js";
 import {
   register_voice_audio_settings, set_voice_audio_listener, play_voice, stop_other_voices, voice_audio_status, voice_status,
   AUDIO_PROBLEMS, AUDIO_SCRIPT_VERSION
 } from "./voice-audio.js";
 import {
   register_voice_input_settings, set_voice_input_listener, attach_local_stream, detach_local_stream, input_gates_voice,
-  input_gate_open, input_active, voice_input_status, voice_input_report, open_mic_setup, INPUT_SCRIPT_VERSION
+  input_gate_open, input_active, voice_input_status, voice_input_report, open_mic_setup, mount_mic_setup, INPUT_SCRIPT_VERSION
 } from "./voice-input.js";
 import {
   WALL_KINDS, DEFAULT_MUFFLE, wall_kind, build_graph, find_route, direct_sound, routed_sound, clarity, muffle_cutoff,
@@ -19,7 +19,7 @@ export const MODULE_ID = "proximity-voice-chat";
  * The version this script was released as, kept in step with module.json by tools/release.sh.
  * Compared against the installed module's version to catch browsers running a stale cached copy.
  */
-const SCRIPT_VERSION = "2.2.2";
+const SCRIPT_VERSION = "2.3.0";
 
 /**
  * The different types with which a radius can be measured
@@ -453,6 +453,8 @@ Hooks.on("init", async () => {
     get_mic_status: voice_input_status,
     has_mic_cleanup,
     open_mic_setup,
+    mount_mic_setup,
+    open_voice_diagnostics: () => open_report(),
     get_voice_range,
     get_speaking_token_uuids,
     collect_diagnostics,

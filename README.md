@@ -117,7 +117,7 @@ Each player's microphone goes through a noise filter and a voice gate in their o
   - **Always Enabled** and **Voice Activation** now behave the same: the gate decides when you're heard. In Voice Activation it replaces Foundry's own detector.
   - **Push-to-talk:** the key decides, so only the noise filter applies.
   - **Whisper:** whispers don't sound like speech to the filter, so while you're in Whisper mode the gate asks for less and lets some unfiltered sound through.
-- **Mic Setup** (the sliders button on the voice bar, or **Configure Settings → Proximity Voice Chat**) is each player's own:
+- **Mic Setup** is a tab in Foundry's own **Audio/Video Configuration**, opened with the gear button on the voice bar or Foundry's headset button. The Mic Setup button under **Configure Settings → Proximity Voice Chat** opens the same tab. It's each player's own:
   - The cleanup on, off, or following the GM's default.
   - **Remove background noise:** untick it if your voice sounds wrong to you; the gate still works.
   - **Automatic**, with a **Strictness** slider from Relaxed to Strict. If quiet words get lost, move towards Relaxed. If other voices in your room get through, move towards Strict.
@@ -152,7 +152,8 @@ The camera dock is hidden by default. Everything it did lives in the players lis
   - A voice that drops for a moment and comes back (Foundry replacing a connection) isn't announced. Someone whose audio stops while they stay in Foundry is announced as leaving after 15 seconds; someone who closes Foundry, straight away.
   - Someone without a microphone sends no audio, so they're never announced.
   - There's no chime while you've deafened yourself; the pop-up still shows.
-- **Voice bar:** the last row of the players list holds mic, voice mode, deafen, audio/video settings, and Mic Setup, plus Global Listening and Global Speaking for GMs.
+- **Voice bar:** the last row of the players list holds mic, voice mode, deafen, and audio/video settings, plus Global Listening and Global Speaking for GMs.
+- **Audio/Video Configuration** gets two tabs: **Mic Setup**, and **Proximity Voice**, with buttons that open this module's settings and Voice Diagnostics. Changes on these tabs apply as you make them. The window's Save button only saves Foundry's own audio and video settings.
 - **Hotkeys:** every voice bar control can be bound under **Configure Controls**. They start unbound, and each button's tooltip shows its hotkey.
 - **Right-click a player** to set their volume, up to 200% (see [Louder voices](#louder-voices)). GMs can also block or allow their audio, and turn their Global Listening or Global Speaking on or off.
 
@@ -435,7 +436,9 @@ Available at `game.modules.get("proximity-voice-chat").api` for macros and other
 
 ### Microphone cleanup
 * `get_mic_status(): object`: what the cleanup is doing in this browser. `state` is `active`, `off`, `no-mic`, `starting`, `waiting` (for a click) or `failed`, with `reason` (`unsupported`, `worklet`, `rate`, `resume` or `error`) and `detail` when it failed. It also gives `filter` (whether the noise filter loaded), `gate` (`auto`, `manual` or `open` for push-to-talk), `strictness`, `threshold` and `whisper`.
-* `open_mic_setup(): Promise<Application | null>`: opens Mic Setup
+* `open_mic_setup(): Promise<Application | null>`: opens Audio/Video Configuration on the Mic Setup tab (or Mic Setup in a window of its own, if that tab isn't there)
+* `mount_mic_setup(container: HTMLElement): {render, close}`: draws Mic Setup's controls and meter into an element of your own; call `close()` when it goes away
+* `open_voice_diagnostics(): Promise<Application | null>`: opens Voice Diagnostics
 * `has_mic_cleanup(user_id: string): boolean`: whether that user's microphone goes through the cleanup, as their browser has said (for you, whether yours does)
 * Hook `proximityMicCleanupChanged(status: object)` fires in this browser when the cleanup starts, stops or fails, with the same object as `get_mic_status()`
 

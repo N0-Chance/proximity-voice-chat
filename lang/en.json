@@ -231,7 +231,6 @@
   "proximity-voice-chat.Settings.MicCleanup.Default": "Use the GM's default",
   "proximity-voice-chat.Settings.MicCleanup.On": "On",
   "proximity-voice-chat.Settings.MicCleanup.Off": "Off (send my microphone as it is)",
-  "proximity-voice-chat.UI.MicSetup": "Mic Setup",
   "proximity-voice-chat.MicSetup.Menu.Name": "Mic Setup",
   "proximity-voice-chat.MicSetup.Menu.Label": "Mic Setup",
   "proximity-voice-chat.MicSetup.Menu.Hint": "Noise filter and voice gate for your microphone, with a live meter and a way to hear yourself.",
@@ -295,5 +294,10 @@
   "proximity-voice-chat.Diagnostics.Cleanup.OpenShare": "sending {percent}% of the time",
   "proximity-voice-chat.Settings.MicDelay.Label": "Microphone Cleanup Delay (ms)",
   "proximity-voice-chat.Settings.MicDelay.Hint": "How far ahead the voice gate listens before sending each player's voice: the total delay the cleanup adds. Longer keeps the quiet first sound of a sentence (the \"h\" of \"hello\", the \"s\" of \"so\"); shorter feels snappier. 100 keeps almost all of them; 50 loses some. Changes reach every player at once and take effect in their next pause.",
-  "proximity-voice-chat.Diagnostics.Cleanup.Delay": "{delay} ms delay"
+  "proximity-voice-chat.Diagnostics.Cleanup.Delay": "{delay} ms delay",
+  "proximity-voice-chat.AVTabs.Mic": "Mic Setup",
+  "proximity-voice-chat.AVTabs.Proximity": "Proximity Voice",
+  "proximity-voice-chat.AVTabs.ProximityIntro": "Proximity Voice Chat has its own settings: how far voices carry, whisper and yell range, walls, louder voices, directional voice, speaking cues, alerts and more. Some are the GM's, for the whole table; others are each player's own. Mic Setup's changes apply as you make them; this window's Save button is only for Foundry's own audio and video settings.",
+  "proximity-voice-chat.AVTabs.OpenSettings": "Open Proximity Voice Chat Settings",
+  "proximity-voice-chat.AVTabs.Diagnostics": "Voice Diagnostics"
 }

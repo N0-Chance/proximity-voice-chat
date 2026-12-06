@@ -21,7 +21,7 @@
 const MODULE_ID = "proximity-voice-chat";
 
 /** Kept in step with module.json by tools/release.sh, checked against SCRIPT_VERSION to catch stale caches */
-export const INPUT_SCRIPT_VERSION = "2.2.2";
+export const INPUT_SCRIPT_VERSION = "2.3.0";
 
 /** The version in the address keeps browsers from running a cached copy of an older worklet or filter */
 const WORKLET_URL = new URL("./voice-input-worklet.js?v=" + INPUT_SCRIPT_VERSION, import.meta.url).href;
@@ -699,30 +699,218 @@ export function is_hearing() {
 let MicSetup = null;
 
 /**
+ * Opens Mic Setup: the tab in Foundry's Audio/Video Configuration (voice-ui.js adds it), or its own window if that
+ * tab isn't there
  * @returns {Promise<object | null>} the opened window
  */
-export function open_mic_setup() {
+export async function open_mic_setup() {
+  const config = await _open_av_mic_tab();
+  if (config) return config;
   const Class = _mic_setup_class();
-  if (!Class) return Promise.resolve(null);
+  if (!Class) return null;
   const app = new Class();
-  return app.render({ force: true }).then(() => app);
+  await app.render({ force: true });
+  return app;
+}
+
+/** The tab's ID in Audio/Video Configuration, as voice-ui.js adds it */
+const AV_MIC_TAB = "proximityMic";
+
+/**
+ * @returns {Promise<object | null>} Audio/Video Configuration, opened on the Mic Setup tab; null if it has no such tab
+ */
+async function _open_av_mic_tab() {
+  const config = game.webrtc?.config;
+  if (!config || !foundry.applications?.settings?.menus?.AVConfig?.PARTS?.[AV_MIC_TAB]) return null;
+  config.tabGroups.main = AV_MIC_TAB;
+  await config.render({ force: true });
+  if (config.tabGroups.main !== AV_MIC_TAB) config.changeTab?.(AV_MIC_TAB, "main");
+  return config;
+}
+
+const L = key => game.i18n.localize("proximity-voice-chat.MicSetup." + key);
+const F = (key, data) => game.i18n.format("proximity-voice-chat.MicSetup." + key, data);
+const el = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+/** the meter's scale, in dB */
+const METER_MIN = -80;
+const percent = db => Math.max(0, Math.min(100, (db - METER_MIN) / -METER_MIN * 100)) + "%";
+
+/**
+ * Mic Setup's controls and live meter, drawn into a container: its own window, or a tab of Foundry's Audio/Video
+ * Configuration (voice-ui.js). Every control applies at once, and none has a form name, so it stays out of whatever
+ * form it sits in: Audio/Video Configuration's Save button saves only Foundry's own settings.
+ */
+class MicPanel {
+  /** @param {HTMLElement} container */
+  constructor(container) {
+    this.container = container;
+    this.nodes = null;
+    this.state_hook = undefined;
+  }
+
+  /** Draws (or redraws) the controls, and starts the meter */
+  render() {
+    if (!this.container) return;
+    this.container.replaceChildren(this._build());
+    start_input_meter((reading) => this._show_reading(reading));
+    // the status line and the meter follow the cleanup starting (after a click) or stopping
+    this.state_hook ??= Hooks.on("proximityMicCleanupChanged", () => this.render());
+  }
+
+  /** Stops the meter and any playback, when what it's drawn in closes */
+  close() {
+    stop_input_meter();
+    stop_hearing();
+    if (this.state_hook !== undefined) Hooks.off?.("proximityMicCleanupChanged", this.state_hook);
+    this.state_hook = undefined;
+    this.nodes = null;
+  }
+
+  _build() {
+    const status = voice_input_status();
+    const body = el("div", "pvc-mic-setup-body");
+    body.append(el("p", "pvc-mic-status pvc-mic-" + status.state, MicPanel.status_text(status)));
+
+    // on, off, or the GM's default
+    const choice = el("label", "pvc-mic-row");
+    choice.append(el("span", null, L("Cleanup")));
+    const select = el("select");
+    for (const value of ["default", "on", "off"]) {
+      const option = el("option", null, value === "default"
+        ? F("UseDefault", { state: L(status.worldDefault ? "DefaultOn" : "DefaultOff") })
+        : L(value === "on" ? "On" : "Off"));
+      option.value = value;
+      option.selected = status.choice === value;
+      select.append(option);
+    }
+    select.addEventListener("change", async () => {
+      await game.settings.set(MODULE_ID, "micCleanup", select.value);
+      setTimeout(() => this.render(), 300);
+    });
+    choice.append(select);
+    body.append(choice);
+
+    const checkbox = (key, label, hint) => {
+      const row = el("label", "pvc-mic-row pvc-mic-check");
+      const input = el("input");
+      input.type = "checkbox";
+      input.checked = !!game.settings.get(MODULE_ID, key);
+      input.addEventListener("change", async () => {
+        await game.settings.set(MODULE_ID, key, input.checked);
+        this.render();
+      });
+      row.append(input, el("span", null, L(label)));
+      body.append(row);
+      if (hint) body.append(el("p", "hint", L(hint)));
+    };
+    checkbox("micNoiseFilter", "Filter", "FilterHint");
+    checkbox("micGateAuto", "Auto", "AutoHint");
+
+    // Automatic: how strict; Manual: a threshold over the meter
+    const auto = !!game.settings.get(MODULE_ID, "micGateAuto");
+    const slider_row = el("label", "pvc-mic-row");
+    const slider = el("input");
+    slider.type = "range";
+    const readout = el("output");
+    const marker = el("div", "pvc-mic-meter-marker");
+    if (auto) {
+      slider.min = "1";
+      slider.max = "5";
+      slider.step = "1";
+      slider.value = String(game.settings.get(MODULE_ID, "micStrictness"));
+      const show = () => (readout.textContent = L("Strictness." + slider.value));
+      show();
+      slider.addEventListener("input", show);
+      slider.addEventListener("change", () => game.settings.set(MODULE_ID, "micStrictness", Number(slider.value)));
+      slider_row.append(el("span", null, L("StrictnessLabel")), slider, readout);
+    } else {
+      slider.min = "-70";
+      slider.max = "-10";
+      slider.step = "1";
+      slider.value = String(game.settings.get(MODULE_ID, "micThreshold"));
+      const show = () => (readout.textContent = slider.value + " dB");
+      show();
+      slider.addEventListener("input", () => {
+        show();
+        marker.style.left = percent(Number(slider.value));
+      });
+      slider.addEventListener("change", () => game.settings.set(MODULE_ID, "micThreshold", Number(slider.value)));
+      slider_row.append(el("span", null, L("ThresholdLabel")), slider, readout);
+    }
+    body.append(slider_row);
+
+    // the meter: how loud you are, where the gate opens, and whether it's open
+    const meter = el("div", "pvc-mic-meter");
+    const bar = el("div", "pvc-mic-meter-level");
+    if (!auto) marker.style.left = percent(Number(slider.value));
+    meter.append(bar, marker);
+    const speech = el("div", "pvc-mic-meter pvc-mic-speech");
+    const speech_bar = el("div", "pvc-mic-meter-level");
+    speech.append(speech_bar);
+    const light = el("div", "pvc-mic-light", L("Sending"));
+    const meter_row = el("div", "pvc-mic-meters");
+    meter_row.append(el("span", null, L("Level")), meter, el("span", null, L("Speech")), speech, light);
+    body.append(meter_row);
+    body.append(el("p", "hint", L(status.state === "active" ? (auto ? "MeterHintAuto" : "MeterHintManual") : "MeterHintInactive")));
+    this.nodes = { bar, marker, speech_bar, light, auto };
+
+    // hear yourself
+    const buttons = el("div", "pvc-mic-buttons");
+    const hear = el("button");
+    hear.type = "button";
+    const hearing = is_hearing();
+    hear.append(el("i", hearing ? "fa-solid fa-stop" : "fa-solid fa-headphones"), document.createTextNode(" " + L(hearing ? "StopHearing" : "Hear")));
+    hear.disabled = status.state !== "active" && !hearing;
+    hear.addEventListener("click", () => {
+      if (is_hearing()) stop_hearing();
+      else if (!hear_yourself()) ui.notifications.warn(L("CantHear"));
+      this.render();
+    });
+    buttons.append(hear);
+    body.append(buttons);
+    if (status.gate === "open") body.append(el("p", "hint", L("PushToTalk")));
+    if (status.whisper) body.append(el("p", "hint", L("Whisper")));
+    return body;
+  }
+
+  _show_reading(reading) {
+    const nodes = this.nodes;
+    if (!nodes) return;
+    nodes.bar.style.width = percent(nodes.auto ? reading.raw : reading.out);
+    if (nodes.auto) nodes.marker.style.left = percent(reading.needed);
+    nodes.speech_bar.style.width = reading.vad === null ? "0%" : Math.round(reading.vad * 100) + "%";
+    nodes.light.classList.toggle("active", !!reading.open);
+  }
+
+  /** One line saying whether the cleanup is working, and if not why */
+  static status_text(status) {
+    if (status.state === "failed") return L("Status.failed") + " " + L("Reason." + status.reason) + (status.detail ? " [" + status.detail + "]" : "");
+    let text = L("Status." + status.state);
+    if (status.state === "active" && status.filter === false) text += " " + L("NoFilter");
+    return text;
+  }
+}
+
+/**
+ * Draws Mic Setup into a container, such as a tab of Foundry's Audio/Video Configuration
+ * @param {HTMLElement} container
+ * @returns {{render: () => void, close: () => void, container: HTMLElement}} call close() when the container goes away
+ */
+export function mount_mic_setup(container) {
+  const panel = new MicPanel(container);
+  panel.render();
+  return panel;
 }
 
 function _mic_setup_class() {
   if (MicSetup) return MicSetup;
   const ApplicationV2 = foundry.applications?.api?.ApplicationV2;
   if (!ApplicationV2) return null;
-  const L = key => game.i18n.localize("proximity-voice-chat.MicSetup." + key);
-  const F = (key, data) => game.i18n.format("proximity-voice-chat.MicSetup." + key, data);
-  const el = (tag, className, text) => {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined) node.textContent = text;
-    return node;
-  };
-  /** the meter's scale, in dB */
-  const METER_MIN = -80;
-  const percent = db => Math.max(0, Math.min(100, (db - METER_MIN) / -METER_MIN * 100)) + "%";
 
   MicSetup = class MicSetup extends ApplicationV2 {
     static DEFAULT_OPTIONS = {
@@ -732,148 +920,30 @@ function _mic_setup_class() {
       position: { width: 460, height: "auto" }
     };
 
+    /**
+     * The settings menu button opens this window; Mic Setup lives in Audio/Video Configuration, so it goes there
+     * instead, and this window only shows if that tab isn't available
+     */
+    async render(options, ...rest) {
+      if (!this.rendered && await _open_av_mic_tab()) return this;
+      return super.render(options, ...rest);
+    }
+
     async _renderHTML(_context, _options) {
-      const status = voice_input_status();
-      const body = el("div", "pvc-mic-setup-body");
-      body.append(el("p", "pvc-mic-status pvc-mic-" + status.state, MicSetup.status_text(status)));
-
-      // on, off, or the GM's default
-      const choice = el("label", "pvc-mic-row");
-      choice.append(el("span", null, L("Cleanup")));
-      const select = el("select");
-      select.name = "micCleanup";
-      for (const value of ["default", "on", "off"]) {
-        const option = el("option", null, value === "default"
-          ? F("UseDefault", { state: L(status.worldDefault ? "DefaultOn" : "DefaultOff") })
-          : L(value === "on" ? "On" : "Off"));
-        option.value = value;
-        option.selected = status.choice === value;
-        select.append(option);
-      }
-      select.addEventListener("change", async () => {
-        await game.settings.set(MODULE_ID, "micCleanup", select.value);
-        setTimeout(() => this.render(), 300);
-      });
-      choice.append(select);
-      body.append(choice);
-
-      const checkbox = (key, label, hint) => {
-        const row = el("label", "pvc-mic-row pvc-mic-check");
-        const input = el("input");
-        input.type = "checkbox";
-        input.checked = !!game.settings.get(MODULE_ID, key);
-        input.addEventListener("change", async () => {
-          await game.settings.set(MODULE_ID, key, input.checked);
-          this.render();
-        });
-        row.append(input, el("span", null, L(label)));
-        body.append(row);
-        if (hint) body.append(el("p", "hint", L(hint)));
-      };
-      checkbox("micNoiseFilter", "Filter", "FilterHint");
-      checkbox("micGateAuto", "Auto", "AutoHint");
-
-      // Automatic: how strict; Manual: a threshold over the meter
-      const auto = !!game.settings.get(MODULE_ID, "micGateAuto");
-      const slider_row = el("label", "pvc-mic-row");
-      const slider = el("input");
-      slider.type = "range";
-      const readout = el("output");
-      if (auto) {
-        slider.min = "1";
-        slider.max = "5";
-        slider.step = "1";
-        slider.value = String(game.settings.get(MODULE_ID, "micStrictness"));
-        const show = () => (readout.textContent = L("Strictness." + slider.value));
-        show();
-        slider.addEventListener("input", show);
-        slider.addEventListener("change", () => game.settings.set(MODULE_ID, "micStrictness", Number(slider.value)));
-        slider_row.append(el("span", null, L("StrictnessLabel")), slider, readout);
-      } else {
-        slider.min = "-70";
-        slider.max = "-10";
-        slider.step = "1";
-        slider.value = String(game.settings.get(MODULE_ID, "micThreshold"));
-        const show = () => (readout.textContent = slider.value + " dB");
-        show();
-        slider.addEventListener("input", () => {
-          show();
-          marker.style.left = percent(Number(slider.value));
-        });
-        slider.addEventListener("change", () => game.settings.set(MODULE_ID, "micThreshold", Number(slider.value)));
-        slider_row.append(el("span", null, L("ThresholdLabel")), slider, readout);
-      }
-      body.append(slider_row);
-
-      // the meter: how loud you are, where the gate opens, and whether it's open
-      const meter = el("div", "pvc-mic-meter");
-      const bar = el("div", "pvc-mic-meter-level");
-      const marker = el("div", "pvc-mic-meter-marker");
-      if (!auto) marker.style.left = percent(Number(slider.value));
-      meter.append(bar, marker);
-      const speech = el("div", "pvc-mic-meter pvc-mic-speech");
-      const speech_bar = el("div", "pvc-mic-meter-level");
-      speech.append(speech_bar);
-      const light = el("div", "pvc-mic-light", L("Sending"));
-      const meter_row = el("div", "pvc-mic-meters");
-      meter_row.append(el("span", null, L("Level")), meter, el("span", null, L("Speech")), speech, light);
-      body.append(meter_row);
-      body.append(el("p", "hint", L(status.state === "active" ? (auto ? "MeterHintAuto" : "MeterHintManual") : "MeterHintInactive")));
-      this._meter_nodes = { bar, marker, speech_bar, light, auto };
-
-      // hear yourself
-      const buttons = el("div", "pvc-mic-buttons");
-      const hear = el("button");
-      hear.type = "button";
-      const hearing = is_hearing();
-      hear.append(el("i", hearing ? "fa-solid fa-stop" : "fa-solid fa-headphones"), document.createTextNode(" " + L(hearing ? "StopHearing" : "Hear")));
-      hear.disabled = status.state !== "active" && !hearing;
-      hear.addEventListener("click", () => {
-        if (is_hearing()) stop_hearing();
-        else if (!hear_yourself()) ui.notifications.warn(L("CantHear"));
-        this.render();
-      });
-      buttons.append(hear);
-      body.append(buttons);
-      if (status.gate === "open") body.append(el("p", "hint", L("PushToTalk")));
-      if (status.whisper) body.append(el("p", "hint", L("Whisper")));
-      return body;
+      const holder = el("div");
+      this.panel ??= new MicPanel(holder);
+      this.panel.container = holder;
+      this.panel.render();
+      return holder;
     }
 
     _replaceHTML(result, content, _options) {
       content.replaceChildren(result);
     }
 
-    _onRender(context, options) {
-      super._onRender?.(context, options);
-      start_input_meter((reading) => this._show_reading(reading));
-      // the status line and the meter follow the cleanup starting (after a click) or stopping
-      this._state_hook ??= Hooks.on("proximityMicCleanupChanged", () => this.render());
-    }
-
     _onClose(options) {
       super._onClose?.(options);
-      stop_input_meter();
-      stop_hearing();
-      if (this._state_hook !== undefined) Hooks.off?.("proximityMicCleanupChanged", this._state_hook);
-      this._state_hook = undefined;
-    }
-
-    _show_reading(reading) {
-      const nodes = this._meter_nodes;
-      if (!nodes) return;
-      nodes.bar.style.width = percent(nodes.auto ? reading.raw : reading.out);
-      if (nodes.auto) nodes.marker.style.left = percent(reading.needed);
-      nodes.speech_bar.style.width = reading.vad === null ? "0%" : Math.round(reading.vad * 100) + "%";
-      nodes.light.classList.toggle("active", !!reading.open);
-    }
-
-    /** One line saying whether the cleanup is working, and if not why */
-    static status_text(status) {
-      if (status.state === "failed") return L("Status.failed") + " " + L("Reason." + status.reason) + (status.detail ? " [" + status.detail + "]" : "");
-      let text = L("Status." + status.state);
-      if (status.state === "active" && status.filter === false) text += " " + L("NoFilter");
-      return text;
+      this.panel?.close();
     }
   };
   return MicSetup;

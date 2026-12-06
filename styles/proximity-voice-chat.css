@@ -317,4 +317,11 @@
     display: flex;
     justify-content: flex-end;
   }
+
+  /* Audio/Video Configuration tabs */
+  #av-config .pvc-av-proximity .pvc-av-buttons {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
 }

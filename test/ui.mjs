@@ -147,8 +147,43 @@ const settingConfigs = {};
 const created = [];
 const copied = [];
 globalThis.ChatMessage = { implementation: { create: async data => (created.push(data), data), getWhisperRecipients: () => users.filter(u => u.isGM) } };
+// Foundry 14.369's Audio/Video Configuration as far as its tabs go: one part per tab, rendered in PARTS order, each
+// from its template (the module's templates are read from disk for the container they draw), then the render hook
+const { readFileSync } = await import("node:fs");
+let configOpened = 0;
+class FakeAVConfig {
+  static PARTS = {
+    tabs: { template: "templates/generic/tab-navigation.hbs" },
+    general: { template: "templates/settings/menus/av-config/general.hbs" },
+    devices: { template: "templates/settings/menus/av-config/devices.hbs" },
+    server: { template: "templates/settings/menus/av-config/server.hbs" },
+    footer: { template: "templates/generic/form-footer.hbs" }
+  };
+  static TABS = { main: { tabs: [{ id: "general", icon: "fa-solid fa-gear" }, { id: "devices", icon: "fa-solid fa-microphone" }, { id: "server", icon: "fa-solid fa-server" }], initial: "general", labelPrefix: "WEBRTC.TABS" } };
+  constructor() { this.tabGroups = {}; }
+  async render() {
+    configOpened++;
+    this.tabGroups.main ??= FakeAVConfig.TABS.main.initial;
+    this.element = new El("form");
+    for (const [id, part] of Object.entries(FakeAVConfig.PARTS)) {
+      const section = new El("section"); section.dataset.tab = id;
+      if (part.template.startsWith("modules/proximity-voice-chat/")) {
+        const source = readFileSync(new URL("../" + part.template.slice("modules/proximity-voice-chat/".length), import.meta.url), "utf8");
+        const container = new El("div"); container.className = source.match(/<div class="([^"]+)"/)[1]; section.append(container);
+      }
+      this.element.append(section);
+    }
+    this.rendered = true;
+    Hooks.callAll("renderAVConfig", this, this.element, {}, {});
+    return this;
+  }
+  changeTab(tab, group) { this.tabGroups[group] = tab; }
+  async close() { Hooks.callAll("closeAVConfig", this, this.element); this.rendered = false; }
+}
+const settingsSheet = { tabGroups: {}, rendered: false, async render() { this.rendered = true; return this; }, changeTab(tab, group) { this.tabGroups[group] = tab; } };
 globalThis.foundry = {
   applications: { sheets: { TokenConfig: sheet(), PrototypeTokenConfig: sheet(), SceneConfig: sheet() }, api: { DialogV2, ApplicationV2: FakeApplicationV2 },
+    settings: { menus: { AVConfig: FakeAVConfig } },
     sidebar: { apps: { ControlsConfig: { humanizeBinding } } } },
   canvas: { sources: { PointSoundSource }, loadTexture: async () => ({ fake: "texture" }) },
   av: { AVSettings: { AV_MODES: { DISABLED: 0, AUDIO: 1, VIDEO: 2, AUDIO_VIDEO: 3 } } },
@@ -185,7 +220,6 @@ const rtc = {
     Hooks.callAll("rtcSettingsChanged", rtc, {});
   }
 };
-let configOpened = 0;
 const keybindings = new Map();
 const bound = {};
 globalThis.game = {
@@ -193,12 +227,12 @@ globalThis.game = {
   modules: new Map([["proximity-voice-chat", { version: "1.2.3", active: true }]]),
   // like Foundry: set() runs the setting's onChange
   settings: { register: (m, k, c) => { settings[k] ??= c.default; settingConfigs[k] = c; }, get: (m, k) => settings[k],
-    set: async (m, k, v) => { settings[k] = v; settingConfigs[k]?.onChange?.(v); }, registerMenu: (m, k, data) => menus.set(k, data) },
+    set: async (m, k, v) => { settings[k] = v; settingConfigs[k]?.onChange?.(v); }, registerMenu: (m, k, data) => menus.set(k, data), sheet: settingsSheet },
   clipboard: { copyPlainText: async text => copied.push(text) },
   i18n: { localize: s => s, format: (s, d) => s + " " + JSON.stringify(d) },
   socket: { on: (n, fn) => socketHandlers.push(fn), emit: (n, data) => emitted.push(data) },
   users: Object.assign(users, { get: id => users.find(u => u.id === id) }),
-  webrtc: { settings: rtc, broadcasting: true, config: { render: () => configOpened++ },
+  webrtc: { settings: rtc, broadcasting: true, config: new FakeAVConfig(),
     client: { getMediaStreamForUser: id => streams[id] ?? null, getLevelsStreamForUser: id => streams[id] ?? null } },
   keybindings: {
     register: (ns, action, data) => keybindings.set(action, data),
@@ -384,7 +418,7 @@ const activeBox = ui.players.element.querySelector("#players-active");
 check("voice bar is the last row of the active players box, not the inactive one", !!bar && activeBox.children.at(-1) === bar && !ui.players.element.querySelector("#players-inactive").children.includes(bar));
 check("voice bar is a list item inside that list", bar.tagName === "LI");
 const actions = bar.children.map(b => b.dataset.pvcAction).join(",");
-check("player bar has mic, voice mode, deafen, settings, mic setup only", actions === "mic,mode,deafen,settings,micSetup", actions);
+check("player bar has mic, voice mode, deafen, settings only (Mic Setup lives in Audio/Video Configuration)", actions === "mic,mode,deafen,settings", actions);
 const button = a => bar.querySelector(`button[data-pvc-action="${a}"]`);
 check("mic button shows active (unmuted)", button("mic").classList.contains("active"));
 await button("mic").dispatch("click");
@@ -399,12 +433,44 @@ check("undeafen restores volumes", media.gm?.volume === 1, String(media.gm?.volu
 await button("settings").dispatch("click");
 check("settings button opens Foundry's A/V config", configOpened === 1);
 
-// --- Mic Setup: the microphone cleanup's settings, from the voice bar
+// --- Audio/Video Configuration gets Mic Setup and Proximity Voice tabs
+{
+  const AV = foundry.applications.settings.menus.AVConfig;
+  check("Audio/Video Configuration gains Mic Setup and Proximity Voice tabs, after Foundry's own", AV.TABS.main.tabs.map(t => t.id).join(",") === "general,devices,server,proximityMic,proximityVoice", AV.TABS.main.tabs.map(t => t.id).join(","));
+  check("...with their own labels", AV.TABS.main.tabs.find(t => t.id === "proximityMic").label === "proximity-voice-chat.AVTabs.Mic");
+  check("...drawn before the footer with its Save button", Object.keys(AV.PARTS).join(",") === "tabs,general,devices,server,proximityMic,proximityVoice,footer", Object.keys(AV.PARTS).join(","));
+  const config = game.webrtc.config;
+  await new (menus.get("micSetup").type)().render(true); await tick();
+  check("the Mic Setup button in Configure Settings opens Audio/Video Configuration on the Mic Setup tab, not a window of its own", config.rendered && config.tabGroups.main === "proximityMic" && !windows.some(w => w.constructor.name === "MicSetup" && w.rendered), config.tabGroups.main);
+  config.tabGroups.main = "general";
+  await game.modules.get("proximity-voice-chat").api.open_mic_setup(); await tick();
+  check("...and so does the API", config.tabGroups.main === "proximityMic");
+  const mic = config.element.querySelector(".pvc-av-mic-setup");
+  check("...which holds Mic Setup's controls", mic.querySelectorAll("option").map(o => o.value).join(",") === "default,on,off" && !!mic.querySelector(".pvc-mic-meter-marker"));
+  check("...none of them part of the window's form, whose Save button only saves Foundry's settings", [...mic.querySelectorAll("select"), ...mic.querySelectorAll("input")].every(e => !e.name));
+  const proximity = config.element.querySelector(".pvc-av-proximity");
+  const tabButtons = proximity.querySelectorAll("button");
+  check("the Proximity Voice tab has buttons for this module's settings and Voice Diagnostics", tabButtons.length === 2 && allText(tabButtons[0]).includes("AVTabs.OpenSettings") && allText(tabButtons[1]).includes("AVTabs.Diagnostics"));
+  await tabButtons[0].dispatch("click"); await tick();
+  check("...the first opens Configure Settings on Proximity Voice Chat's section", settingsSheet.rendered && settingsSheet.tabGroups.categories === "proximity-voice-chat");
+  const before = windows.length;
+  await tabButtons[1].dispatch("click"); await tick();
+  check("...the second opens Voice Diagnostics", windows.slice(before).some(w => w.constructor.name === "VoiceDiagnostics" && w.rendered));
+  windows.splice(before);
+  await config.render(); await tick();
+  check("rendering the window again doesn't double anything up", config.element.querySelector(".pvc-av-proximity").querySelectorAll("button").length === 2 && config.element.querySelector(".pvc-av-mic-setup").querySelectorAll("select").length === 1);
+  await config.close();
+  check("closing it lets go of Mic Setup's meter", config._pvc_mic === null);
+}
+
+// --- Mic Setup in its own window, when Audio/Video Configuration isn't there to hold it
 {
   const before = windows.length;
-  await button("micSetup").dispatch("click"); await tick();
-  const win = windows[before];
-  check("the Mic Setup button opens Mic Setup", win?.constructor?.name === "MicSetup" && !!win.rendered, win?.constructor?.name);
+  const savedConfig = game.webrtc.config; game.webrtc.config = null;
+  await game.modules.get("proximity-voice-chat").api.open_mic_setup(); await tick();
+  game.webrtc.config = savedConfig;
+  const win = windows.slice(before).find(w => w.constructor.name === "MicSetup");
+  check("without Audio/Video Configuration, Mic Setup opens in its own window", !!win?.rendered, win?.constructor?.name);
   check("...which is also a settings menu button everyone can use", menus.get("micSetup")?.restricted === false && menus.get("micSetup")?.type === win?.constructor);
   const text = allText(win.content);
   check("...says in words what the cleanup is doing", /proximity-voice-chat\.MicSetup\.Status\.\w/.test(text), text.slice(0, 160));
@@ -642,7 +708,7 @@ check("back under 100% it's Foundry's own volume again", Math.abs(rtc.client.use
 becomeUser("gm");
 renderPlayers();
 const gmBar = ui.players.element.querySelector(".pvc-voice-bar");
-check("GM bar adds Global Listen and Global Speak", gmBar.children.map(b => b.dataset.pvcAction).join(",") === "mic,mode,deafen,settings,micSetup,listen,speak");
+check("GM bar adds Global Listen and Global Speak", gmBar.children.map(b => b.dataset.pvcAction).join(",") === "mic,mode,deafen,settings,listen,speak");
 const gmButton = a => gmBar.querySelector(`button[data-pvc-action="${a}"]`);
 check("GM toggles start active (narrator defaults)", gmButton("listen").classList.contains("active") && gmButton("speak").classList.contains("active"));
 await gmButton("listen").dispatch("click"); await tick();

@@ -8,7 +8,7 @@
 const MODULE_ID = "proximity-voice-chat";
 
 /** Kept in step with module.json by tools/release.sh, checked against SCRIPT_VERSION to catch stale caches */
-export const UI_SCRIPT_VERSION = "2.2.2";
+export const UI_SCRIPT_VERSION = "2.3.0";
 
 export const SPEAKING_STYLES = {
   ring: "proximity-voice-chat.Settings.SpeakingIndicator.Ring",
@@ -122,6 +122,95 @@ export function register_voice_ui_settings() {
     range: { min: 0, max: 100, step: 5 },
     default: 50
   });
+  _add_av_config_tabs();
+}
+
+/* -------------------------------------------- */
+/*  Audio/Video Configuration tabs              */
+/* -------------------------------------------- */
+
+/**
+ * Two tabs added to Foundry's own Audio/Video Configuration (the headset button): Mic Setup, and a Proximity Voice tab
+ * that opens this module's settings and Voice Diagnostics. Their controls apply at once and have no form names,
+ * because that window's Save button saves only Foundry's own settings.
+ */
+const AV_TABS = [
+  { id: "proximityMic", icon: "fa-solid fa-sliders", label: "proximity-voice-chat.AVTabs.Mic", template: "av-mic-setup-tab.hbs" },
+  { id: "proximityVoice", icon: "fa-solid fa-podcast", label: "proximity-voice-chat.AVTabs.Proximity", template: "av-proximity-tab.hbs" }
+];
+
+function _add_av_config_tabs() {
+  const AVConfig = foundry.applications?.settings?.menus?.AVConfig;
+  const tabs = AVConfig?.TABS?.main?.tabs;
+  if (!AVConfig?.PARTS || !Array.isArray(tabs)) {
+    console.warn(MODULE_ID + " | Audio/Video Configuration not found, its Mic Setup and Proximity Voice tabs not added");
+    return;
+  }
+  for (const { id, icon, label } of AV_TABS) {
+    if (!tabs.some(tab => tab.id === id)) tabs.push({ id, icon, label });
+  }
+  // parts render in order, so ours go in before the footer with its Save button
+  const ours = Object.fromEntries(AV_TABS.map(tab => [tab.id, { template: "modules/" + MODULE_ID + "/templates/" + tab.template, scrollable: [""] }]));
+  const parts = {};
+  for (const [key, part] of Object.entries(AVConfig.PARTS)) {
+    if (key in ours) continue;
+    if (key === "footer") Object.assign(parts, ours);
+    parts[key] = part;
+  }
+  if (!("footer" in parts)) Object.assign(parts, ours);
+  AVConfig.PARTS = parts;
+}
+
+Hooks.on("renderAVConfig", (application, element) => {
+  const mic = element?.querySelector?.(".pvc-av-mic-setup");
+  // a re-render of the tab brings a new container; the panel moves into it
+  if (mic && application._pvc_mic?.container !== mic) {
+    application._pvc_mic?.close();
+    application._pvc_mic = api().mount_mic_setup?.(mic) ?? null;
+  }
+  const proximity = element?.querySelector?.(".pvc-av-proximity");
+  if (proximity && !proximity.children.length) _fill_proximity_tab(proximity);
+});
+
+Hooks.on("closeAVConfig", (application) => {
+  application._pvc_mic?.close();
+  application._pvc_mic = null;
+});
+
+function _fill_proximity_tab(container) {
+  const L = key => game.i18n.localize("proximity-voice-chat.AVTabs." + key);
+  const text = document.createElement("p");
+  text.className = "hint";
+  text.textContent = L("ProximityIntro");
+  const buttons = document.createElement("div");
+  buttons.className = "pvc-av-buttons";
+  const button = (icon, label, onclick) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    const glyph = document.createElement("i");
+    glyph.className = icon;
+    glyph.inert = true;
+    b.append(glyph, document.createTextNode(" " + L(label)));
+    b.addEventListener("click", (event) => {
+      event.preventDefault();
+      onclick();
+    });
+    buttons.append(b);
+  };
+  button("fa-solid fa-gears", "OpenSettings", () => _open_module_settings());
+  button("fa-solid fa-stethoscope", "Diagnostics", () => api().open_voice_diagnostics?.());
+  container.append(text, buttons);
+}
+
+/**
+ * Opens Configure Settings on this module's own section
+ */
+async function _open_module_settings() {
+  const sheet = game.settings?.sheet;
+  if (!sheet) return;
+  sheet.tabGroups.categories = MODULE_ID;
+  await sheet.render({ force: true });
+  if (sheet.tabGroups.categories !== MODULE_ID) sheet.changeTab?.(MODULE_ID, "categories");
 }
 
 function _speaking_style() {
@@ -637,8 +726,6 @@ const VOICE_ACTIONS = {
   mode: { keybinding: null, label: "proximity-voice-chat.UI.VoiceMode", gm: false, run: () => _cycle_voice_mode() },
   deafen: { keybinding: "toggleDeafen", label: "proximity-voice-chat.UI.Deafen", gm: false, run: () => _toggle_deafen() },
   settings: { keybinding: "openAVSettings", label: "proximity-voice-chat.UI.AVSettings", gm: false, run: () => game.webrtc.config.render({ force: true }) },
-  // the microphone cleanup's settings, with a live meter
-  micSetup: { keybinding: null, label: "proximity-voice-chat.UI.MicSetup", gm: false, run: () => api().open_mic_setup() },
   listen: { keybinding: "toggleGlobalListen", label: "proximity-voice-chat.UI.globalListen.Hover", gm: true, run: () => api().toggle_global_listener() },
   speak: { keybinding: "toggleGlobalSpeak", label: "proximity-voice-chat.UI.globalSpeak.Hover", gm: true, run: () => api().toggle_global_speaker() }
 };
@@ -748,7 +835,6 @@ const VOICE_ICONS = {
   mode: MODE_LOOKS.normal.icon,
   deafen: "fa-solid fa-headphones",
   settings: "fa-solid fa-gear",
-  micSetup: "fa-solid fa-sliders",
   listen: "fa-solid fa-podcast",
   speak: "fa-solid fa-bullhorn"
 };
