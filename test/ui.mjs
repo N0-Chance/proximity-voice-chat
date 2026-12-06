@@ -202,7 +202,12 @@ globalThis.game = {
     client: { getMediaStreamForUser: id => streams[id] ?? null, getLevelsStreamForUser: id => streams[id] ?? null } },
   keybindings: {
     register: (ns, action, data) => keybindings.set(action, data),
-    get: (ns, action) => bound[action] ?? []
+    // like Foundry: asking about an action with no name, or one that isn't registered, throws
+    get: (ns, action) => {
+      if (!ns || !action) throw new Error("You must specify both namespace and key portions of the keybind");
+      if (!keybindings.has(action)) throw new Error("This is not a registered keybind action");
+      return bound[action] ?? [];
+    }
   },
   audio: {
     startLevelReports: (id, stream, cb) => { if (!levelReportsWork) return false; levelReports.set(id, { stream, cb }); return true; },

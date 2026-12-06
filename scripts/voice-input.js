@@ -21,7 +21,7 @@
 const MODULE_ID = "proximity-voice-chat";
 
 /** Kept in step with module.json by tools/release.sh, checked against SCRIPT_VERSION to catch stale caches */
-export const INPUT_SCRIPT_VERSION = "2.2.1";
+export const INPUT_SCRIPT_VERSION = "2.2.2";
 
 /** The version in the address keeps browsers from running a cached copy of an older worklet or filter */
 const WORKLET_URL = new URL("./voice-input-worklet.js?v=" + INPUT_SCRIPT_VERSION, import.meta.url).href;

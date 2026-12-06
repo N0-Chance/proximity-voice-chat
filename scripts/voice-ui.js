@@ -8,7 +8,7 @@
 const MODULE_ID = "proximity-voice-chat";
 
 /** Kept in step with module.json by tools/release.sh, checked against SCRIPT_VERSION to catch stale caches */
-export const UI_SCRIPT_VERSION = "2.2.1";
+export const UI_SCRIPT_VERSION = "2.2.2";
 
 export const SPEAKING_STYLES = {
   ring: "proximity-voice-chat.Settings.SpeakingIndicator.Ring",
@@ -684,7 +684,16 @@ Hooks.once("init", () => {
 function _tooltip(action) {
   const { keybinding, label } = VOICE_ACTIONS[action];
   const humanize = foundry.applications.sidebar?.apps?.ControlsConfig?.humanizeBinding;
-  const keys = name => humanize ? (game.keybindings?.get(MODULE_ID, name) ?? []).map(binding => humanize(binding)) : [];
+  // Foundry throws when asked about an action without a hotkey (like Mic Setup's) or one it doesn't know; that
+  // must only cost the tooltip its hotkey, never the voice bar
+  const keys = name => {
+    if (!name || !humanize) return [];
+    try {
+      return (game.keybindings?.get(MODULE_ID, name) ?? []).map(binding => humanize(binding));
+    } catch {
+      return [];
+    }
+  };
   if (action === "mode") {
     const mode = api().get_voice_mode(game.user);
     let text = game.i18n.format(label, { mode: game.i18n.localize("proximity-voice-chat.UI.Mode." + mode) });

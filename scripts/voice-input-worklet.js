@@ -27,7 +27,7 @@
  */
 
 /** Kept in step with module.json by tools/release.sh, and reported to Voice Diagnostics by the worklet */
-export const WORKLET_SCRIPT_VERSION = "2.2.1";
+export const WORKLET_SCRIPT_VERSION = "2.2.2";
 
 /** RNNoise works at 48 kHz on 10 ms frames */
 export const SAMPLE_RATE = 48000;
