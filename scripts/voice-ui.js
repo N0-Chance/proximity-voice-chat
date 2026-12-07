@@ -8,7 +8,7 @@
 const MODULE_ID = "proximity-voice-chat";
 
 /** Kept in step with module.json by tools/release.sh, checked against SCRIPT_VERSION to catch stale caches */
-export const UI_SCRIPT_VERSION = "2.3.0";
+export const UI_SCRIPT_VERSION = "2.4.0";
 
 export const SPEAKING_STYLES = {
   ring: "proximity-voice-chat.Settings.SpeakingIndicator.Ring",
@@ -123,6 +123,68 @@ export function register_voice_ui_settings() {
     default: 50
   });
   _add_av_config_tabs();
+  _register_owner_types_menu();
+}
+
+/* -------------------------------------------- */
+/*  Owners Speak Through: Actor Types           */
+/* -------------------------------------------- */
+
+/**
+ * A GM window with a checkbox per actor type of the game system: owners speak and listen through tokens of the
+ * ticked types (see owners_speak_through_type). Changes apply at once.
+ */
+function _register_owner_types_menu() {
+  const ApplicationV2 = foundry.applications?.api?.ApplicationV2;
+  if (!ApplicationV2) return;
+  const L = key => game.i18n.localize("proximity-voice-chat.OwnerTypes." + key);
+  class OwnerTypesConfig extends ApplicationV2 {
+    static DEFAULT_OPTIONS = {
+      id: "pvc-owner-types",
+      classes: ["pvc-owner-types"],
+      window: { title: "proximity-voice-chat.OwnerTypes.Title", icon: "fa-solid fa-users" },
+      position: { width: 400, height: "auto" }
+    };
+
+    async _renderHTML(_context, _options) {
+      const body = document.createElement("div");
+      body.className = "pvc-owner-types-body";
+      const intro = document.createElement("p");
+      intro.className = "hint";
+      intro.textContent = L("Intro");
+      body.append(intro);
+      for (const type of api().get_actor_types()) {
+        const row = document.createElement("label");
+        row.className = "pvc-owner-type";
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.value = type;
+        box.checked = api().owners_speak_through_type(type);
+        box.addEventListener("change", async () => {
+          const chosen = { ...(game.settings.get(MODULE_ID, "ownerActorTypes") ?? {}), [type]: box.checked };
+          await game.settings.set(MODULE_ID, "ownerActorTypes", chosen);
+        });
+        const name = document.createElement("span");
+        const label = CONFIG.Actor?.typeLabels?.[type];
+        name.textContent = (label ? game.i18n.localize(label) : type) + (label ? " (" + type + ")" : "");
+        row.append(box, name);
+        body.append(row);
+      }
+      return body;
+    }
+
+    _replaceHTML(result, content, _options) {
+      content.replaceChildren(result);
+    }
+  }
+  game.settings.registerMenu(MODULE_ID, "ownerActorTypes", {
+    name: "proximity-voice-chat.OwnerTypes.Name",
+    label: "proximity-voice-chat.OwnerTypes.Label",
+    hint: "proximity-voice-chat.OwnerTypes.Hint",
+    icon: "fa-solid fa-users",
+    type: OwnerTypesConfig,
+    restricted: true
+  });
 }
 
 /* -------------------------------------------- */
@@ -919,37 +981,54 @@ function _open_volume_dialog(user) {
 /**
  * Replaces a comma-separated user UUID field with a checkbox per user. The field stays in the form, hidden, so the
  * flag keeps its comma-separated format; the checkboxes rewrite it.
+ *
+ * Owners (for the speaker list) speak through their tokens without being listed, so their boxes start ticked.
+ * Unticking one puts them on the token's exclude list instead, a second hidden field, e.g. for a player's planted
+ * banner that shouldn't carry their voice.
  * @param {HTMLInputElement} input
- * @param {Set<string>} locked user UUIDs that always count and can't be unticked here, e.g. owners for speakers
+ * @param {Set<string>} [owners] user UUIDs that count unless excluded
+ * @param {HTMLInputElement | null} [exclude_input] the exclude list's field, for owners
  */
-function _add_user_choices(input, locked = new Set()) {
+function _add_user_choices(input, owners = new Set(), exclude_input = null) {
   if (!input || input.type === "hidden") return;
-  const listed = new Set(input.value.split(/\s*,\s*/).filter(Boolean));
+  const split = value => (value ?? "").split(/\s*,\s*/).filter(Boolean);
+  const listed = new Set(split(input.value));
+  const excluded = new Set(split(exclude_input?.value));
+  // owners can only be unticked where there's an exclude list to put them on
+  const lockable = exclude_input ? new Set() : owners;
   input.type = "hidden";
   const choices = document.createElement("div");
   choices.className = "pvc-user-choices";
   for (const user of game.users) {
-    const is_locked = locked.has(user.uuid);
+    const is_owner = owners.has(user.uuid);
     const label = document.createElement("label");
     label.className = "pvc-user-choice";
     const box = document.createElement("input");
     box.type = "checkbox";
     box.value = user.uuid;
-    box.checked = is_locked || listed.has(user.uuid);
-    box.disabled = input.disabled || is_locked;
+    box.checked = listed.has(user.uuid) || (is_owner && !excluded.has(user.uuid));
+    box.disabled = input.disabled || lockable.has(user.uuid);
+    box.dataset.owner = is_owner ? "true" : "";
     box.addEventListener("change", () => {
       // keep any entries that aren't current users, e.g. deleted users or UUIDs set by a macro
-      const unknown = input.value.split(/\s*,\s*/).filter(uuid => uuid && !game.users.some(u => u.uuid === uuid));
-      const checked = Array.from(choices.querySelectorAll("input")).filter(b => b.checked && !b.disabled).map(b => b.value);
-      input.value = [...unknown, ...checked].join(", ");
+      const unknown = value => split(value).filter(uuid => !game.users.some(u => u.uuid === uuid));
+      const boxes = Array.from(choices.querySelectorAll("input")).filter(b => !b.disabled);
+      // owners speak unless excluded, so they're never written to the speaker list itself
+      const checked = boxes.filter(b => b.checked && !b.dataset.owner).map(b => b.value);
+      input.value = [...unknown(input.value), ...checked].join(", ");
       input.dispatchEvent(new Event("change", { bubbles: true }));
+      if (exclude_input) {
+        const unticked = boxes.filter(b => !b.checked && b.dataset.owner).map(b => b.value);
+        exclude_input.value = [...unknown(exclude_input.value), ...unticked].join(", ");
+        exclude_input.dispatchEvent(new Event("change", { bubbles: true }));
+      }
     });
     const swatch = document.createElement("span");
     swatch.className = "pvc-user-swatch";
     swatch.style.backgroundColor = user.color?.css ?? "";
     const name = document.createElement("span");
     name.textContent = user.name + (user.isGM ? " [" + game.i18n.localize("USER.GM") + "]" : "")
-      + (is_locked ? " (" + game.i18n.localize("proximity-voice-chat.Token.Owner") + ")" : "");
+      + (is_owner ? " (" + game.i18n.localize("proximity-voice-chat.Token.Owner") + ")" : "");
     label.append(box, swatch, name);
     choices.append(label);
   }
@@ -957,15 +1036,16 @@ function _add_user_choices(input, locked = new Set()) {
 }
 
 /**
- * Adds the speaker and listener checkboxes to a token's Proximity tab. Owners always speak through their tokens
- * (see get_owner_speakers), so they show ticked and locked in the speaker list.
+ * Adds the speaker and listener checkboxes to a token's Proximity tab. Owners speak through their tokens (see
+ * get_owner_speakers), so they show ticked in the speaker list; unticking one excludes them from this token.
  * @param {foundry.applications.api.ApplicationV2} application a TokenConfig or PrototypeTokenConfig
  * @param {HTMLElement} element
  */
 function _add_token_user_choices(application, element) {
   const actor = application.document?.baseActor ?? application.actor ?? null;
   const owners = new Set(api().get_owner_speakers(actor).map(user => user.uuid));
-  _add_user_choices(element.querySelector('input[name="flags.proximity-voice-chat.userlist"]'), owners);
+  _add_user_choices(element.querySelector('input[name="flags.proximity-voice-chat.userlist"]'), owners,
+    element.querySelector('input[name="flags.proximity-voice-chat.excludelist"]'));
   _add_user_choices(element.querySelector('input[name="flags.proximity-voice-chat.listenlist"]'));
 }
 

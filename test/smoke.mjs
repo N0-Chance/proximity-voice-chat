@@ -44,6 +44,8 @@ tokens.forEach(t => t.document.parent = scene);
 globalThis.game = {
   version: "14.365",
   modules: new Map([["proximity-voice-chat", { version: "test", active: true }]]),
+  // the game system's actor types, as PF2e has them
+  documentTypes: { Actor: ["character", "npc", "familiar", "hazard", "loot"] },
   settings: { register: (m, k, c) => settings[k] ??= c.default, get: (m, k) => settings[k] },
   i18n: { localize: s => s, format: (s, d) => s + " " + JSON.stringify(d) },
   socket: { on: (n, fn) => socketHandlers.push(fn), emit() {} },
@@ -181,7 +183,7 @@ check("leftover GM selection cleared when the canvas loads", JSON.stringify(user
 becomeUser("p1"); await tick();
 // --- 1.4: owners speak through their tokens without being on the speaker list
 // Bob's pet sits next to Alice; Bob is far away, and the pet's speaker list is empty
-const pet = { id: "pet", ownership: { default: 0, p2: 3 } };
+const pet = { id: "pet", type: "npc", ownership: { default: 0, p2: 3 } };
 const petToken = mkToken("pet", 0, 0, "", "p2"); petToken.document.baseActor = pet; petToken.document.parent = scene;
 scene.tokens.push(petToken.document); canvas.tokens.placeables.push({ document: petToken.document, isOwner: false });
 Hooks.callAll("createToken", petToken.document); await tick();
@@ -194,8 +196,48 @@ Hooks.callAll("updateUser", users[2], { character: "pet" }); await tick();
 expect("an assigned character speaks for its player", media.p2.volume, 0.64);
 settings.ownersSpeak = false; Hooks.callAll("canvasReady", canvas); await tick();
 expect("with 'Owners Speak Through Their Tokens' off, only the speaker list counts", media.p2.volume, 0);
-settings.ownersSpeak = true; users[2].character = null; pet.ownership = { default: 0 };
+settings.ownersSpeak = true; users[2].character = null;
+// --- an owner taken off one of their tokens (a planted banner) neither speaks nor listens through it
+pet.ownership = { default: 0, p2: 3 }; Hooks.callAll("canvasReady", canvas); await tick();
+const setExclude = (doc, list) => { doc.flags["proximity-voice-chat"].excludelist = list; Hooks.callAll("updateToken", doc, { flags: { "proximity-voice-chat": { excludelist: list } } }); };
+setExclude(petToken.document, "User.p2"); await tick();
+expect("Bob, taken off the token he owns, isn't heard through it", media.p2.volume, 0);
+setExclude(petToken.document, ""); await tick();
+expect("put back, he is again", media.p2.volume, 0.64);
+// --- owners only speak through the kinds of actor the GM picks: player characters and NPCs by default
+pet.type = "hazard"; Hooks.callAll("canvasReady", canvas); await tick();
+expect("Bob isn't heard through a hazard he owns (a planted banner), by default", media.p2.volume, 0);
+settings.ownerActorTypes = { hazard: true }; Hooks.callAll("canvasReady", canvas); await tick();
+expect("...unless the GM ticks hazards", media.p2.volume, 0.64);
+settings.ownerActorTypes = { npc: false }; pet.type = "npc"; Hooks.callAll("canvasReady", canvas); await tick();
+expect("...and a GM can untick NPCs too", media.p2.volume, 0);
+settings.ownerActorTypes = {}; Hooks.callAll("canvasReady", canvas); await tick();
+pet.ownership = { default: 0 };
 Hooks.callAll("canvasReady", canvas); await tick();
+{
+  // Alice's banner stands right next to far-away Bob; with nothing selected she listens through everything she owns
+  const base = media.p2.volume;
+  const banner = mkToken("banner", tokens[1].document.x, tokens[1].document.y, "", "p1"); banner.document.parent = scene;
+  banner.document.baseActor = { id: "flag", type: "npc", ownership: { default: 0, p1: 3 } };
+  tokens.push(banner); scene.tokens.push(banner.document);
+  becomeUser("p1"); await tick();
+  const withBanner = media.p2.volume;
+  if (!(withBanner > base + 0.1)) { fails++; console.log("FAIL Alice hears Bob through her own banner, which stands next to him: " + withBanner + " vs " + base); }
+  else console.log("ok   Alice hears Bob through her own banner, which stands next to him: " + withBanner.toFixed(3));
+  setExclude(banner.document, "User.p1"); await tick();
+  expect("taken off her banner, she no longer listens through it", media.p2.volume, base);
+  canvas.tokens.controlled = [{ document: banner.document, isOwner: true }]; Hooks.callAll("controlToken"); await tick();
+  expect("...unless she selects it", media.p2.volume, withBanner);
+  canvas.tokens.controlled = []; Hooks.callAll("controlToken");
+  // PF2e Commanderer plants the banner as a hazard: by default it's no listening point for its owner at all
+  setExclude(banner.document, ""); banner.document.baseActor.type = "hazard"; Hooks.callAll("canvasReady", canvas); await tick();
+  expect("Alice doesn't listen through a banner that's a hazard, with nothing unticked", media.p2.volume, base);
+  settings.ownerActorTypes = { hazard: true }; Hooks.callAll("canvasReady", canvas); await tick();
+  expect("...unless the GM ticks hazards", media.p2.volume, withBanner);
+  settings.ownerActorTypes = {};
+  tokens.pop(); scene.tokens.pop();
+  becomeUser("p1"); await tick();
+}
 // --- listen list: Alice rides along through a token next to Bob, even with her own (far) token selected
 tokens[1].document.x = 3000; tokens[1].document._source.x = 3000; Hooks.callAll("canvasReady", canvas); await tick();
 canvas.tokens.controlled = [{ document: tokens[0].document, isOwner: true }]; Hooks.callAll("controlToken"); await tick();

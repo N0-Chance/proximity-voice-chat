@@ -299,5 +299,10 @@
   "proximity-voice-chat.AVTabs.Proximity": "Proximity Voice",
   "proximity-voice-chat.AVTabs.ProximityIntro": "Proximity Voice Chat has its own settings: how far voices carry, whisper and yell range, walls, louder voices, directional voice, speaking cues, alerts and more. Some are the GM's, for the whole table; others are each player's own. Mic Setup's changes apply as you make them; this window's Save button is only for Foundry's own audio and video settings.",
   "proximity-voice-chat.AVTabs.OpenSettings": "Open Proximity Voice Chat Settings",
-  "proximity-voice-chat.AVTabs.Diagnostics": "Voice Diagnostics"
+  "proximity-voice-chat.AVTabs.Diagnostics": "Voice Diagnostics",
+  "proximity-voice-chat.OwnerTypes.Name": "Owners Speak Through: Actor Types",
+  "proximity-voice-chat.OwnerTypes.Label": "Choose Actor Types",
+  "proximity-voice-chat.OwnerTypes.Hint": "Which kinds of actor carry their owner's voice. By default player characters and NPCs do. Other kinds a player may own, like a planted banner (a hazard in PF2e), loot, a vehicle or a familiar, don't. You can still add anyone to a single token's speaker list.",
+  "proximity-voice-chat.OwnerTypes.Title": "Owners Speak Through: Actor Types",
+  "proximity-voice-chat.OwnerTypes.Intro": "Owners speak, and listen, through tokens of the ticked kinds of actor. Changes apply at once."
 }

@@ -20,10 +20,12 @@ Updates arrive through Foundry's own **Check for Updates**. Requires Foundry v14
 Each token has **speakers**: the users whose voice comes from it.
 
 - **Owners speak automatically.** A player speaks through tokens of their assigned character, and of actors they've been given Owner permission on. Most player tokens need no setup.
+- **Only for characters and NPCs, by default.** Other kinds of actor a player owns, like a planted banner (PF2e Commanderer makes it a hazard), loot, a vehicle or a familiar, don't carry their voice, and aren't where they listen from. The GM picks the kinds with **Owners Speak Through: Actor Types** in Configure Settings. In a game system with no "character" or "npc" types, every kind counts.
+- **Untick an owner to take them off one token**, such as a summoned creature. In the token's **Proximity** tab, owners show ticked; unticked, that owner neither speaks through the token nor listens through it (unless they select it). To do this for every copy of a token, untick them in the actor's **Prototype Token**.
 - **The speaker list adds anyone else**, such as a player voicing a companion NPC. Tick users in the token's **Proximity** tab, or as a GM use the podcast button in the token HUD to add or remove yourself.
 
 - **Speaking:** your voice comes from every token you're a speaker of.
-- **Listening:** you hear from your selected tokens. If none are selected, you hear from every token you own or speak through.
+- **Listening:** you hear from your selected tokens. If none are selected, you hear from every token you own (except any you've been taken off) or speak through.
 - **The listen list adds extra listening points.** If you're on a token's listen list, you always hear through it as well, even with your own token selected. Use it for a player riding along after their character dies, or a token everyone hears through. Tick users in the token's **Proximity** tab.
 - **Volume** fades with distance out to the token's proximity radius.
 - **Walls** muffle a voice or send it the long way round; see [Sound through and around walls](#sound-through-and-around-walls).
@@ -169,6 +171,7 @@ The camera dock is hidden by default. Everything it did lives in the players lis
 | Whisper Range (% of normal) | World | 25 | How far a whisper carries, as a percentage of the speaker's radius |
 | Yell Range (% of normal) | World | 200 | How far a yell carries, as a percentage of the speaker's radius |
 | Owners Speak Through Their Tokens | World | On | Players speak through tokens they own without being on the speaker list |
+| Owners Speak Through: Actor Types | World | Characters and NPCs | Which kinds of actor carry their owner's voice; a button in Configure Settings with a box per kind |
 | Advanced Voice Audio | World | On | Plays voices through the browser's audio engine: boost, muffling by tone, directional voice |
 | Voice Boost (%) | World | 150 | How much louder every voice is, from 100 to 300; needs Advanced Voice Audio |
 | Use the Old Audio Path on This Device | Client | Off | Switches this device back to Foundry's own playback |
@@ -271,7 +274,10 @@ The upstream proof of concept (at the time of writing) was largely solid and wel
   - Owners always count, not only when a token's list is empty. Otherwise a GM adding themselves to a player's token would silently stop the player speaking through it.
   - Default "all players" ownership doesn't count, so shared tokens such as loot piles don't carry everyone's voice.
 - **The speaker and listen lists are a checkbox per user**, not a text field of user UUIDs.
-  - Owners show ticked and locked. The flag keeps upstream's comma-separated format, so the API and existing worlds are unaffected.
+  - Owners show ticked, and unticking one takes them off that token. The speaker list keeps upstream's comma-separated format, so the API and existing worlds are unaffected; owners taken off a token go in a separate flag, `excludelist`, in the same format.
+  - Why owners can be taken off: a player's banner, summon or familiar is theirs, but their voice shouldn't come from it.
+- **Owners speak only through the kinds of actor the GM picks**, characters and NPCs by default.
+  - Why: at my table a commander plants a banner every fight. PF2e Commanderer makes a fresh hazard token for it each time, so unticking him on each banner wasn't practical.
 
 ### GM behaviour
 - **The GM is heard and hears everyone by default.**
@@ -387,6 +393,15 @@ Available at `game.modules.get("proximity-voice-chat").api` for macros and other
 * `is_user_in_listenlist(token: TokenDocument, user_uuid: string): boolean`
 * `add_user_to_listenlist(token: TokenDocument, user_uuid: string): Promise<any>`
 * `remove_user_from_listenlist(token: TokenDocument, user_uuid: string): void | Promise<any>`
+
+### Owners
+* `get_actor_types(): string[]`: the game system's actor types
+* `owners_speak_through_type(type: string): boolean`: whether owners speak and listen through actors of that type
+
+### Exclude lists
+* `get_excludelist(token: TokenDocument): string | undefined`: comma-separated UUIDs of owners who don't speak through the token, nor listen through it by owning it
+* `set_excludelist(token: TokenDocument, excludelist: string): Promise<any>`
+* `is_user_in_excludelist(token: TokenDocument, user_uuid: string): boolean`
 
 ### Radius
 * `RADIUS_TYPE.PIXELS`, `RADIUS_TYPE.TILES`

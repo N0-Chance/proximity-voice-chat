@@ -222,8 +222,11 @@ const rtc = {
 };
 const keybindings = new Map();
 const bound = {};
+// the game system's actor types and their names, as PF2e has them (Foundry fills typeLabels from the system)
+globalThis.CONFIG = { Actor: { typeLabels: Object.fromEntries(["character", "npc", "familiar", "hazard", "loot"].map(t => [t, "TYPES.Actor." + t])) } };
 globalThis.game = {
   version: "14.369",
+  documentTypes: { Actor: ["character", "npc", "familiar", "hazard", "loot"] },
   modules: new Map([["proximity-voice-chat", { version: "1.2.3", active: true }]]),
   // like Foundry: set() runs the setting's onChange
   settings: { register: (m, k, c) => { settings[k] ??= c.default; settingConfigs[k] = c; }, get: (m, k) => settings[k],
@@ -722,24 +725,27 @@ block.onClick({}, li("p2"));
 check("Block Audio removes the player's broadcast permission", JSON.stringify(users[2].updates?.at(-1)) === JSON.stringify({ "permissions.BROADCAST_AUDIO": false }));
 
 // --- speaker list checkboxes (GM editing a token owned by Alice)
-function renderTokenConfig(value, disabled, listenValue = "") {
+function renderTokenConfig(value, disabled, listenValue = "", excludeValue = "", { excludeField = true, type = "character" } = {}) {
   const element = new El("form");
   const tab = new El("div"); tab.className = "tab"; tab.dataset.tab = "proximity";
   const field = (name, v) => { const i = new El("input"); i.type = "text"; i.value = v; i.disabled = disabled; i.attrs.name = name; tab.append(i); return i; };
   const input = field("flags.proximity-voice-chat.userlist", value);
+  // the template's hidden exclude list field, between the two lists
+  const excludeInput = excludeField ? field("flags.proximity-voice-chat.excludelist", excludeValue) : null;
+  if (excludeInput) excludeInput.type = "hidden";
   const listenInput = field("flags.proximity-voice-chat.listenlist", listenValue);
   element.append(tab);
-  const actor = { id: "amiri", ownership: { default: 0, p1: 3 } };
+  const actor = { id: "amiri", type, ownership: { default: 0, p1: 3 } };
   Hooks.callAll("renderTokenConfig", { document: { baseActor: actor }, actor }, element, {}, {});
   const boxesAfter = i => i.parentElement.children[i.parentElement.children.indexOf(i) + 1].querySelectorAll("input");
-  return { element, input, listenInput, boxes: boxesAfter(input), listenBoxes: boxesAfter(listenInput) };
+  return { element, input, excludeInput, listenInput, boxes: boxesAfter(input), listenBoxes: boxesAfter(listenInput) };
 }
 {
-  const { input, boxes } = renderTokenConfig("User.p2, User.deleted", false);
+  const { input, excludeInput, boxes } = renderTokenConfig("User.p2, User.deleted", false);
   const box = uuid => boxes.find(b => b.value === uuid);
   check("UUID field is hidden and replaced by a checkbox per user", input.type === "hidden" && boxes.length === 3);
   check("listed user (Bob) is ticked", box("User.p2").checked && !box("User.p2").disabled);
-  check("owner (Alice) is ticked and locked", box("User.p1").checked && box("User.p1").disabled);
+  check("owner (Alice) is ticked, and can be unticked", box("User.p1").checked && !box("User.p1").disabled);
   check("owner is labelled", box("User.p1").parentElement.children.at(-1).textContent.includes("proximity-voice-chat.Token.Owner"));
   check("unlisted GM is unticked", !box("User.gm").checked);
   box("User.gm").checked = true; await box("User.gm").dispatch("change");
@@ -747,6 +753,40 @@ function renderTokenConfig(value, disabled, listenValue = "") {
   check("the change is announced to the form", (input.dispatched ?? []).includes("change"));
   box("User.p2").checked = false; await box("User.p2").dispatch("change");
   check("unticking Bob removes him", input.value === "User.deleted, User.gm", input.value);
+  box("User.p1").checked = false; await box("User.p1").dispatch("change");
+  check("unticking the owner (a planted banner) puts her on the exclude list, not the speaker list", excludeInput.value === "User.p1" && input.value === "User.deleted, User.gm", excludeInput.value + " | " + input.value);
+  check("...and the form hears about it", (excludeInput.dispatched ?? []).includes("change"));
+  box("User.p1").checked = true; await box("User.p1").dispatch("change");
+  check("ticking her again takes her off it", excludeInput.value === "" && input.value === "User.deleted, User.gm", excludeInput.value + " | " + input.value);
+}
+{
+  const { boxes } = renderTokenConfig("", false, "", "User.p1");
+  check("an excluded owner shows unticked", !boxes.find(b => b.value === "User.p1").checked);
+}
+{
+  const { boxes } = renderTokenConfig("", false, "", "", { type: "hazard" });
+  check("on a hazard (a planted banner) the owner starts unticked: owners speak through characters and NPCs", !boxes.find(b => b.value === "User.p1").checked && !boxes.find(b => b.value === "User.p1").disabled);
+}
+{
+  const menu = menus.get("ownerActorTypes");
+  check("'Owners Speak Through: Actor Types' is a GM-only settings button", !!menu && menu.restricted === true);
+  const before = windows.length;
+  await new menu.type().render(); await tick();
+  const win = windows[before];
+  const typeBoxes = win.content.querySelectorAll("input");
+  check("...with a box per actor type of the system, characters and NPCs ticked", typeBoxes.map(b => b.value + (b.checked ? "+" : "-")).join(",") === "character+,npc+,familiar-,hazard-,loot-", typeBoxes.map(b => b.value + (b.checked ? "+" : "-")).join(","));
+  check("...named as the system names them", allText(win.content).includes("TYPES.Actor.hazard (hazard)"));
+  const hazard = typeBoxes.find(b => b.value === "hazard");
+  hazard.checked = true; await hazard.dispatch("change");
+  check("ticking hazards saves at once", settings.ownerActorTypes?.hazard === true, JSON.stringify(settings.ownerActorTypes));
+  const { boxes } = renderTokenConfig("", false, "", "", { type: "hazard" });
+  check("...and owners then start ticked on hazards", boxes.find(b => b.value === "User.p1").checked);
+  settings.ownerActorTypes = {};
+  windows.splice(before);
+}
+{
+  const { boxes } = renderTokenConfig("", false, "", "", { excludeField: false });
+  check("without an exclude list to write to, owners stay locked on", boxes.find(b => b.value === "User.p1").checked && boxes.find(b => b.value === "User.p1").disabled);
 }
 {
   const { boxes, listenBoxes } = renderTokenConfig("User.p2", true);

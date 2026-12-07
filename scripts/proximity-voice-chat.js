@@ -19,7 +19,7 @@ export const MODULE_ID = "proximity-voice-chat";
  * The version this script was released as, kept in step with module.json by tools/release.sh.
  * Compared against the installed module's version to catch browsers running a stale cached copy.
  */
-const SCRIPT_VERSION = "2.3.0";
+const SCRIPT_VERSION = "2.4.0";
 
 /**
  * The different types with which a radius can be measured
@@ -123,6 +123,36 @@ export function set_listenlist(token, listenlist) {
  */
 export function is_user_in_listenlist(token, user_uuid) {
   return _split_uuids(token.getFlag(MODULE_ID, "listenlist")).includes(user_uuid);
+}
+
+/**
+ * Gets a token's exclude list: owners who don't speak through it, nor listen through it by owning it, e.g. a
+ * player's planted banner or summoned creature. Comma-separated user UUIDs, like the speaker list.
+ * @param {foundry.documents.TokenDocument} token
+ * @returns {string | undefined}
+ */
+export function get_excludelist(token) {
+  return token.getFlag(MODULE_ID, "excludelist");
+}
+
+/**
+ * Sets a token's exclude list
+ * @param {foundry.documents.TokenDocument} token
+ * @param {string} excludelist comma separated user UUIDs
+ * @returns {Promise}
+ */
+export function set_excludelist(token, excludelist) {
+  return token.setFlag(MODULE_ID, "excludelist", excludelist);
+}
+
+/**
+ * Checks if a user is in a token's exclude list
+ * @param {foundry.documents.TokenDocument} token
+ * @param {string} user_uuid
+ * @returns {boolean}
+ */
+export function is_user_in_excludelist(token, user_uuid) {
+  return _split_uuids(token.getFlag(MODULE_ID, "excludelist")).includes(user_uuid);
 }
 
 /**
@@ -380,6 +410,15 @@ Hooks.on("init", async () => {
     default: true,
     onChange: () => _rebuild_all_sources()
   });
+  await game.settings.register(MODULE_ID, "ownerActorTypes", {
+    // which actor types carry their owners' voices, by type: true or false where the GM has chosen (see
+    // owners_speak_through_type); set in the "Owners Speak Through: Actor Types" window
+    scope: "world",
+    config: false,
+    type: Object,
+    default: {},
+    onChange: () => _rebuild_all_sources()
+  });
   await game.settings.register(MODULE_ID, "debug", {
     name: "proximity-voice-chat.Settings.Debug.Label",
     hint: "proximity-voice-chat.Settings.Debug.Hint",
@@ -441,9 +480,14 @@ Hooks.on("init", async () => {
     get_listenlist,
     set_listenlist,
     is_user_in_listenlist,
+    get_excludelist,
+    set_excludelist,
+    is_user_in_excludelist,
     add_user_to_listenlist,
     remove_user_from_listenlist,
     get_owner_speakers,
+    get_actor_types,
+    owners_speak_through_type,
     get_token_speakers,
     get_user_volume,
     get_user_hearing,
@@ -549,21 +593,51 @@ let _token_proximity_data = new Map();
 
 const _comma_splitter = /\s*,\s*/;// splits on commas with any amount of whitespace on both sides
 
+/** Actor types whose owners speak through them unless the GM says otherwise, where the game system has them */
+const _DEFAULT_OWNER_TYPES = ["character", "npc"];
+
+/**
+ * The game system's actor types, e.g. character, npc, familiar, hazard, loot for PF2e
+ * @returns {Array<string>}
+ */
+export function get_actor_types() {
+  return (game.documentTypes?.Actor ?? []).filter(type => type !== "base");
+}
+
+/**
+ * Whether owners speak through (and listen through) actors of a type: the GM's choice ("Owners Speak Through:
+ * Actor Types"), or by default only player characters and NPCs. Other kinds of actor a player may own, like a
+ * banner they plant (PF2e Commanderer makes it a hazard), loot or a vehicle, don't carry their voice. In a system
+ * without "character" and "npc" types, every type does by default.
+ * @param {string | undefined} type
+ * @returns {boolean}
+ */
+export function owners_speak_through_type(type) {
+  if (!type) return true;
+  const chosen = game.settings.get(MODULE_ID, "ownerActorTypes") ?? {};
+  if (typeof chosen[type] === "boolean") return chosen[type];
+  const types = get_actor_types();
+  if (!_DEFAULT_OWNER_TYPES.some(t => types.includes(t))) return true;
+  return _DEFAULT_OWNER_TYPES.includes(type);
+}
+
 /**
  * The players who speak through an actor's tokens without being on their speaker lists: those whose assigned
- * character it is, or who were given Owner permission on it. Default "all players" ownership doesn't count, or
- * everyone would speak through shared tokens like loot piles, and GMs are left out because they own everything.
+ * character it is, or who were given Owner permission on it, for the actor types owners speak through (see
+ * owners_speak_through_type). Default "all players" ownership doesn't count, or everyone would speak through
+ * shared tokens like loot piles, and GMs are left out because they own everything.
  * @param {foundry.documents.Actor | null | undefined} actor
  * @returns {Array<foundry.documents.User>}
  */
 export function get_owner_speakers(actor) {
-  if (!actor || !game.settings.get(MODULE_ID, "ownersSpeak")) return [];
+  if (!actor || !game.settings.get(MODULE_ID, "ownersSpeak") || !owners_speak_through_type(actor.type)) return [];
   const owner = CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER;
   return game.users.filter(user => !user.isGM && (user.character?.id === actor.id || (actor.ownership?.[user.id] ?? 0) >= owner));
 }
 
 /**
- * The UUIDs of the users speaking through a token: its owners, its speaker list, and any active GM who has it selected
+ * The UUIDs of the users speaking through a token: its owners (except those on its exclude list), its speaker list,
+ * and any active GM who has it selected
  * @param {foundry.documents.TokenDocument} token
  * @returns {Array<string>}
  */
@@ -575,8 +649,9 @@ function _get_token_speakers(token) {
   const userlist = token.getFlag(MODULE_ID, "userlist");
   const speakers = typeof userlist === "string" ? userlist.split(_comma_splitter).filter(uuid => uuid !== "") : [];
   // unlinked tokens carry a synthetic actor; ownership lives on the actor they were made from
+  const excluded = _split_uuids(token.getFlag(MODULE_ID, "excludelist"));
   for (const user of get_owner_speakers(token.baseActor ?? token.actor)) {
-    if (!speakers.includes(user.uuid)) speakers.push(user.uuid);
+    if (!speakers.includes(user.uuid) && !excluded.includes(user.uuid)) speakers.push(user.uuid);
   }
   for (const user of game.users) {
     if (!user.isGM || !user.active || speakers.includes(user.uuid)) continue;
@@ -668,8 +743,8 @@ function _is_voice_active() {
 }
 
 /**
- * The tokens this client listens through: the controlled tokens, or if none are controlled, every owned token and
- * every token they speak through for players. A GM owns every token, so with nothing selected a GM listens only
+ * The tokens this client listens through: the controlled tokens, or if none are controlled, every owned token
+ * (except those whose exclude list has them) and every token they speak through for players. A GM owns every token, so with nothing selected a GM listens only
  * through tokens they speak through. Tokens whose listen list includes the user are always added.
  * Without a canvas there is nothing to listen through.
  * @returns {Array<foundry.canvas.placeables.Token>}
@@ -682,8 +757,11 @@ function _get_listener_tokens() {
   if (canvas.tokens.controlled.length > 0) own = canvas.tokens.controlled;
   else {
     const speaking_through = canvas.tokens.placeables.filter(token => _get_token_speakers(token.document).includes(game.user.uuid));
-    // a player also listens through tokens they speak through but don't own, e.g. a companion NPC
-    own = game.user.isGM ? speaking_through : [...canvas.tokens.ownedTokens, ...speaking_through];
+    // a player also listens through tokens they speak through but don't own, e.g. a companion NPC; an owned token
+    // they've been taken off (a planted banner) isn't somewhere they are
+    const owned = canvas.tokens.ownedTokens.filter(token => !is_user_in_excludelist(token.document, game.user.uuid)
+      && owners_speak_through_type((token.document.baseActor ?? token.document.actor)?.type));
+    own = game.user.isGM ? speaking_through : [...owned, ...speaking_through];
   }
   return [...new Set([...own, ...listening_through])];
 }
@@ -1147,7 +1225,7 @@ Hooks.on("updateToken", (document, changed, _options, _userId) => {
   if (!flags) return;
   // the listen list only changes where people listen from, which is worked out on every volume update
   if ("listenlist" in flags || "-=listenlist" in flags) _schedule_volume_update();
-  if (["userlist", "radius", "radius_type", "-=userlist", "-=radius", "-=radius_type"].some(key => key in flags)) {
+  if (["userlist", "excludelist", "radius", "radius_type", "-=userlist", "-=excludelist", "-=radius", "-=radius_type"].some(key => key in flags)) {
     _rebuild_source(document);
     Hooks.callAll("updateTokenProximitySettings", document, flags.userlist, flags.radius);
     _schedule_volume_update();

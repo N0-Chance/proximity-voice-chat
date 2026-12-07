@@ -324,4 +324,17 @@
     flex-direction: column;
     gap: 6px;
   }
+
+  /* Owners Speak Through: Actor Types */
+  .pvc-owner-types-body {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .pvc-owner-types .pvc-owner-type {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
 }
